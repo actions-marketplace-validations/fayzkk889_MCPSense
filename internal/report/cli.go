@@ -32,6 +32,7 @@ var AppVersion = "dev"
 
 // Write renders the report to the given writer.
 func (r *CLIReporter) Write(report *models.Report, w io.Writer) error {
+	report = report.ProtectedCopy(nil)
 	if r.NoColor {
 		color.NoColor = true
 	}
@@ -46,29 +47,60 @@ func (r *CLIReporter) Write(report *models.Report, w io.Writer) error {
 func (r *CLIReporter) writeHeader(w io.Writer, report *models.Report) {
 	line := strings.Repeat("=", 54)
 	fmt.Fprint(w, "\n")
-	fmt.Fprint(w, colorBold.Sprint("╔"+line+"╗\n"))
-	header := fmt.Sprintf("mcpsense v%s — MCP Server Security Scanner", AppVersion)
-	fmt.Fprint(w, colorBold.Sprint(fmt.Sprintf("║  %-52s║\n", header)))
-	fmt.Fprint(w, colorBold.Sprint("╠"+line+"╣\n"))
-	fmt.Fprint(w, colorBold.Sprint("║  "))
+	fmt.Fprint(w, colorBold.Sprint("+"+line+"+\n"))
+	header := fmt.Sprintf("mcpsense v%s - MCP Server Security Scanner", AppVersion)
+	fmt.Fprint(w, colorBold.Sprint(fmt.Sprintf("|  %-52s|\n", truncate(header, 52))))
+	fmt.Fprint(w, colorBold.Sprint("+"+line+"+\n"))
+	fmt.Fprint(w, colorBold.Sprint("|  "))
 	fmt.Fprintf(w, "Target:  %-43s", truncate(report.Target, 43))
-	fmt.Fprint(w, colorBold.Sprint("║\n"))
-	fmt.Fprint(w, colorBold.Sprint("║  "))
+	fmt.Fprint(w, colorBold.Sprint("|\n"))
+	fmt.Fprint(w, colorBold.Sprint("|  "))
 	fmt.Fprintf(w, "Mode:    %-43s", truncate(report.ScanMode, 43))
-	fmt.Fprint(w, colorBold.Sprint("║\n"))
-	fmt.Fprint(w, colorBold.Sprint("║  "))
-	scoreStr := fmt.Sprintf("%d/100", report.Score)
+	fmt.Fprint(w, colorBold.Sprint("|\n"))
+	fmt.Fprint(w, colorBold.Sprint("|  "))
+	scoreStr := fmt.Sprintf("%d/100 (finding score)", report.Score)
 	scoreColored := scoreColor(report.Score).Sprint(scoreStr)
 	padding := 43 - len(scoreStr)
 	fmt.Fprintf(w, "Score:   %s%s", scoreColored, strings.Repeat(" ", padding))
-	fmt.Fprint(w, colorBold.Sprint("║\n"))
-	fmt.Fprint(w, colorBold.Sprint("╚"+line+"╝\n"))
+	fmt.Fprint(w, colorBold.Sprint("|\n"))
+	fmt.Fprint(w, colorBold.Sprint("+"+line+"+\n"))
+	fmt.Fprintf(w, "  Version: %s\n", AppVersion)
+	fmt.Fprintln(w, "  Score summarizes detected findings; it is not a probability of safety.")
+	fmt.Fprintln(w, "  Metadata screening cannot prove that an integration is safe.")
+	fmt.Fprintf(w, "  Security: %s; host authorization is not enforced by this scan.\n", report.Assessment.State)
+	if len(report.Coverage.MetadataFields) > 0 {
+		fmt.Fprintln(w, "  Inspected text: server instructions, tools and schema text, resources and prompt metadata.")
+	}
+	if len(report.Coverage.Unassessed) > 0 {
+		fmt.Fprintln(w, "  Not assessed: runtime behavior, tool results, fetched content and unknown extensions.")
+	}
+	if report.Coverage.BaselineWarning != "" {
+		fmt.Fprintln(w, "  Baseline coverage: "+report.Coverage.BaselineWarning)
+	}
+	if report.Dependencies != nil {
+		if report.Coverage.Advisories == "completed" {
+			fmt.Fprintln(w, "  Packages: looked up in the public vulnerability database OSV.dev; --offline turns that off.")
+		}
+		unresolved := 0
+		for _, dep := range report.Dependencies.Packages {
+			if dep.Unresolved != "" {
+				unresolved++
+			}
+		}
+		fmt.Fprintf(w, "  Dependency inventory: %d declared entries; %d unresolved; advisories %s.\n", len(report.Dependencies.Packages), unresolved, report.Coverage.Advisories)
+		fmt.Fprintln(w, "  Scope: npm lockfiles only; installed code and effective security settings are not verified.")
+		if unresolved > 0 {
+			fmt.Fprintln(w, "  Unresolved entries have not been checked for advisories; inspect JSON dependencies.packages.")
+		}
+	} else if report.Coverage.AdvisoryScope != "" {
+		fmt.Fprintln(w, "  Advisory scope: recognized launch packages only; project and transitive dependencies are not inventoried.")
+	}
 	fmt.Fprint(w, "\n")
 }
 
 func (r *CLIReporter) writeFindings(w io.Writer, report *models.Report) {
 	if len(report.Findings) == 0 {
-		colorGreen.Fprintln(w, "  No findings. Your server looks clean!")
+		colorGreen.Fprintln(w, "  No findings in the evaluated scope. This does not prove absence of vulnerabilities.")
 		fmt.Fprintln(w)
 		return
 	}
@@ -108,10 +140,14 @@ func (r *CLIReporter) writeFinding(w io.Writer, f models.Finding) {
 		fmt.Fprintf(w, "           %s\n", colorCyan.Sprint("File: "+loc))
 	}
 	if f.Location.ToolName != "" {
-		fmt.Fprintf(w, "           %s\n", colorCyan.Sprint("Tool: "+f.Location.ToolName))
+		label := "Tool: "
+		if f.ID == "CVE-001" {
+			label = "Dependency location: "
+		}
+		fmt.Fprintf(w, "           %s\n", colorCyan.Sprint(label+f.Location.ToolName))
 	}
 
-	fmt.Fprintf(w, "           %s %s\n", colorHiBlack("→"), f.Description)
+	fmt.Fprintf(w, "           %s %s\n", colorHiBlack("->"), f.Description)
 	fmt.Fprintf(w, "           %s %s\n", colorBold.Sprint("Fix:"), f.Remediation)
 
 	if r.ShowDiff && (f.DiffOld != "" || f.DiffNew != "") {
@@ -123,7 +159,7 @@ func (r *CLIReporter) writeFinding(w io.Writer, f models.Finding) {
 }
 
 func (r *CLIReporter) writeSummary(w io.Writer, report *models.Report) {
-	divider := strings.Repeat("─", 56)
+	divider := strings.Repeat("-", 56)
 	fmt.Fprintf(w, "  %s\n", divider)
 
 	parts := []string{}
@@ -135,7 +171,7 @@ func (r *CLIReporter) writeSummary(w io.Writer, report *models.Report) {
 		label := fmt.Sprintf("%d %s", count, capitalizeFirst(string(sev)))
 		parts = append(parts, severityColor(sev).Sprint(label))
 	}
-	fmt.Fprintf(w, "  Summary: %s\n", strings.Join(parts, " │ "))
+	fmt.Fprintf(w, "  Summary: %s\n", strings.Join(parts, " | "))
 
 	if len(report.Summary.ByOWASP) > 0 {
 		owaspParts := []string{}
@@ -158,6 +194,12 @@ func (r *CLIReporter) writeSummary(w io.Writer, report *models.Report) {
 
 	fmt.Fprintf(w, "  %s\n", divider)
 
+	for i, note := range report.Coverage.Notes {
+		if i == 0 {
+			fmt.Fprintln(w, "\n  "+colorMedium.Sprint("What this scan left out"))
+		}
+		fmt.Fprintf(w, "  - %s\n", note)
+	}
 	fmt.Fprintln(w)
 	star := "\u2b50"
 	if r.NoColor {
@@ -220,8 +262,9 @@ func capitalizeFirst(s string) string {
 }
 
 func truncate(s string, max int) string {
-	if len(s) <= max {
+	runes := []rune(s)
+	if len(runes) <= max {
 		return s
 	}
-	return s[:max-3] + "..."
+	return string(runes[:max-3]) + "..."
 }

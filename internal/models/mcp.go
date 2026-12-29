@@ -8,6 +8,7 @@ type MCPManifest struct {
 	Version         string        `json:"version"`
 	ProtocolVersion string        `json:"protocolVersion,omitempty"`
 	Description     string        `json:"description"`
+	Instructions    string        `json:"instructions,omitempty"`
 	Tools           []MCPTool     `json:"tools"`
 	Resources       []MCPResource `json:"resources,omitempty"`
 	Prompts         []MCPPrompt   `json:"prompts,omitempty"`
@@ -99,8 +100,9 @@ type MCPJSONRPCNotification struct {
 
 // MCPRPCError represents a JSON-RPC error object.
 type MCPRPCError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+	Code    int             `json:"code"`
+	Message string          `json:"message"`
+	Data    json.RawMessage `json:"data,omitempty"`
 }
 
 // MCPToolsListResult holds the result of a tools/list call.

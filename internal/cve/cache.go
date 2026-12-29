@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"github.com/fayzkk889/MCPSense/internal/nodebridge"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -15,6 +17,7 @@ const (
 )
 
 type cacheEntry struct {
+	Version   int       `json:"cache_version"`
 	FetchedAt time.Time `json:"fetched_at"`
 	Vulns     []Vuln    `json:"vulns"`
 }
@@ -39,12 +42,17 @@ func loadCache(pkg Package) (vulns []Vuln, fresh bool, found bool) {
 		return nil, false, false
 	}
 	path := filepath.Join(dir, cacheKey(pkg))
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, false, false
 	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, 4<<20+1))
+	if err != nil || len(data) > 4<<20 {
+		return nil, false, false
+	}
 	var entry cacheEntry
-	if json.Unmarshal(data, &entry) != nil {
+	if json.Unmarshal(data, &entry) != nil || entry.Version != 2 || entry.FetchedAt.IsZero() || entry.FetchedAt.After(time.Now().Add(time.Minute)) {
 		return nil, false, false
 	}
 	fresh = time.Since(entry.FetchedAt) < cacheTTL
@@ -56,8 +64,8 @@ func saveCache(pkg Package, vulns []Vuln) {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(dir, 0o755)
-	entry := cacheEntry{FetchedAt: time.Now().UTC(), Vulns: vulns}
+	_ = nodebridge.MkdirAll(dir, 0o755)
+	entry := cacheEntry{Version: 2, FetchedAt: time.Now().UTC(), Vulns: vulns}
 	data, err := json.Marshal(entry)
 	if err != nil {
 		return

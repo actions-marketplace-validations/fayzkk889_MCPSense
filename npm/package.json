@@ -1,12 +1,14 @@
 {
   "name": "mcpsense",
-  "version": "0.3.0",
-  "description": "Security scanner for MCP servers. ESLint + Snyk for the Model Context Protocol.",
+  "mcpName": "io.github.fayzkk889/mcpsense",
+  "version": "0.7.2",
+  "description": "Blocks attacks on AI agents while they work, and scans MCP servers for security problems.",
   "bin": {
     "mcpsense": "bin/run.js"
   },
   "scripts": {
-    "postinstall": "node install.js"
+    "postinstall": "node bin/manage.cjs postinstall",
+    "prepublishOnly": "node bin/wasm.js --verify"
   },
   "keywords": [
     "mcp",
@@ -14,11 +16,12 @@
     "security",
     "scanner",
     "cli",
-    "eslint",
-    "snyk",
+    "ai-agents",
+    "claude-code",
     "ai",
     "llm",
-    "prompt-injection"
+    "prompt-injection",
+    "guardrails"
   ],
   "author": "Faizan (https://github.com/fayzkk889)",
   "license": "MIT",
@@ -31,7 +34,7 @@
     "url": "https://github.com/fayzkk889/MCPSense/issues"
   },
   "engines": {
-    "node": ">=14"
+    "node": ">=22"
   },
   "os": [
     "darwin",
@@ -43,8 +46,12 @@
     "arm64"
   ],
   "files": [
-    "bin/",
-    "install.js",
-    "README.md"
+    "bin/run.js",
+    "bin/manage.cjs",
+    "bin/wasm.js",
+    "runtime/",
+    "README.md",
+    "THIRD_PARTY_NOTICES.md",
+    "LICENSE"
   ]
 }

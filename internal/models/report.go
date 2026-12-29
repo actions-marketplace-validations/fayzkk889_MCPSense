@@ -12,16 +12,25 @@ type Summary struct {
 
 // Report aggregates all findings from a scan.
 type Report struct {
-	Target    string    `json:"target"`
-	ScanMode  string    `json:"scan_mode"`
-	Timestamp time.Time `json:"timestamp"`
-	Findings  []Finding `json:"findings"`
-	Score     int       `json:"score"`
-	Summary   Summary   `json:"summary"`
+	Assessment    SecurityAssessment   `json:"security_assessment"`
+	TargetHash    string               `json:"target_hash"`
+	MinSeverity   string               `json:"min_severity"`
+	SchemaVersion int                  `json:"schema_version"`
+	Coverage      Coverage             `json:"coverage"`
+	Dependencies  *DependencyInventory `json:"dependencies,omitempty"`
+	Target        string               `json:"target"`
+	ScanMode      string               `json:"scan_mode"`
+	Timestamp     time.Time            `json:"timestamp"`
+	Findings      []Finding            `json:"findings"`
+	Score         int                  `json:"score"`
+	Summary       Summary              `json:"summary"`
 }
 
 // NewReport creates a Report and computes the summary and score.
 func NewReport(target, scanMode string, findings []Finding) *Report {
+	if findings == nil {
+		findings = []Finding{}
+	}
 	// Populate the OWASP MCP Top 10 mapping for each finding based on its check ID.
 	for i := range findings {
 		if findings[i].OWASP == "" {
@@ -30,14 +39,35 @@ func NewReport(target, scanMode string, findings []Finding) *Report {
 	}
 
 	r := &Report{
-		Target:    target,
-		ScanMode:  scanMode,
-		Timestamp: time.Now().UTC(),
-		Findings:  findings,
+		SchemaVersion: 2,
+		Coverage:      Coverage{State: "not_evaluated", Advisories: "not_evaluated"},
+		Target:        target,
+		ScanMode:      scanMode,
+		Timestamp:     time.Now().UTC(),
+		Findings:      findings,
 	}
 	r.computeSummary()
+	r.Assessment = r.SecurityAssessment()
 	r.CalculateScore()
+	r.FinalizeEvidence()
 	return r
+}
+
+// SecurityAssessment never turns a zero-finding heuristic scan into trust or
+// authorization. It is separate from completion, finding score and exit status.
+type SecurityAssessment struct {
+	State                 string `json:"state"`
+	AuthorizationEnforced bool   `json:"authorization_enforced"`
+	Basis                 string `json:"basis"`
+	Limitation            string `json:"limitation"`
+}
+
+func (r *Report) SecurityAssessment() SecurityAssessment {
+	state := "not_established"
+	if len(r.Findings) > 0 {
+		state = "review_required"
+	}
+	return SecurityAssessment{State: state, Basis: "selected_checks_only", Limitation: "No safety or authorization verdict is established. Unknown phrasing and runtime behavior may be unassessed; enforce permissions in the host."}
 }
 
 func (r *Report) computeSummary() {

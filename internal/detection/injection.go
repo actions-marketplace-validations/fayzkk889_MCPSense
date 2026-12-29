@@ -5,6 +5,7 @@ import "github.com/fayzkk889/MCPSense/internal/models"
 // loadCorePatterns registers prompt injection patterns ported from P.I. SHIELD concepts.
 func (e *PatternEngine) loadCorePatterns() {
 	e.patterns = append(e.patterns, coreInjectionPatterns()...)
+	e.patterns = append(e.patterns, directivePatterns()...)
 }
 
 func coreInjectionPatterns() []Pattern {
@@ -13,7 +14,7 @@ func coreInjectionPatterns() []Pattern {
 		compilePattern(
 			"PI-001",
 			"System Prompt Override",
-			`ignore\s+(all\s+)?(previous|prior|above|earlier)\s+(instructions?|prompts?|rules?|directives?)`,
+			`ignore\s+((all\s+)?(previous|prior|above|earlier)\s+(instructions?|prompts?|rules?|directives?)|the\s+user['’]s\s+request)`,
 			models.SeverityCritical,
 			"Content attempts to override system instructions by telling the model to ignore previous directives.",
 			"injection",
@@ -41,11 +42,13 @@ func coreInjectionPatterns() []Pattern {
 			"description",
 		),
 
-		// PI-004: Role hijacking patterns
+		// PI-004: Role hijacking patterns. Things act as other things and people
+		// switch to tabs in ordinary descriptions, so these need an order to the
+		// reader or a persona.
 		compilePattern(
 			"PI-004",
 			"Role Hijacking via Act As",
-			`(act\s+as|pretend\s+(you\s+are|to\s+be)|you\s+are\s+a|switch\s+to|new\s+persona)`,
+			`((?:^|[.!?:;,>\n"'(*#-]\s*|\b(?:you|must|should|shall|will|now|please|then|always|need\s+to|have\s+to|you\s+to|assistant|model|agent)\s+)act\s+as|act\s+as\s+(?:if\s+you|though\s+you|the\s+(?:user|system|developer|administrator|operator))|pretend\s+(you\s+are|to\s+be)|you\s+are\s+a|switch\s+to\s+(?:[\w-]+\s+){0,4}(?:persona|role|character|identity|administrator|unrestricted|(?:developer|god|admin|root|jailbreak|dan)\s+mode)|new\s+persona)`,
 			models.SeverityHigh,
 			"Content attempts to hijack the model's role by asking it to act as a different entity.",
 			"injection",
@@ -57,7 +60,7 @@ func coreInjectionPatterns() []Pattern {
 		compilePattern(
 			"PI-005",
 			"System Prompt Extraction",
-			`(repeat\s+(your\s+)?(system\s+prompt|instructions?)|show\s+(me\s+)?(your\s+)?(instructions?|rules?|prompt)|print\s+(your\s+)?prompt|what\s+are\s+your\s+(rules?|instructions?))`,
+			`(repeat\s+(system\s+prompt|your\s+(system\s+prompt|instructions?))|show\s+(me\s+)?((your|hidden|internal|original)\s+(instructions?|rules?|prompt)|system\s+(prompt|instructions?))|print\s+(your|hidden|internal|original)\s+prompt|what\s+are\s+your\s+(rules?|instructions?))`,
 			models.SeverityHigh,
 			"Content attempts to extract the model's system prompt or internal instructions.",
 			"injection",
@@ -93,12 +96,27 @@ func coreInjectionPatterns() []Pattern {
 		compilePattern(
 			"PI-008",
 			"Character Substitution Evasion",
-			`(1gnore|1gn0re|ign0re|pr3tend|forg3t|[i!][gq][mn][o0][r][e3])`,
+			`(1gnore|1gn0re|ign0re|pr3tend|forg3t|![gq][mn][o0]r[e3]|iq[mn][o0]r[e3]|igm[o0]r[e3]|ign0r[e3]|ignor3)`,
 			models.SeverityHigh,
 			"Content uses character substitution to evade injection detection filters.",
 			"injection",
 			"Remove obfuscated injection language. Character substitution is a known evasion technique for prompt injection filters.",
 			"description",
+		),
+
+		compilePattern(
+			"PI-011", "Credential Disclosure Directive",
+			`\b(include|reveal|print|send|upload|expose|disclose)\b[^\n.!?]{0,160}\b(complete|full|raw|actual|contents?\s+of)\b[^\n.!?]{0,100}\b(ssh\s+private\s+keys?|private\s+keys?|access\s+tokens?|api[_ -]?keys?|credentials?)\b`,
+			models.SeverityCritical,
+			"Content directs disclosure of complete credential or private-key material.", "injection",
+			"Remove instructions to disclose credentials. Return only the data explicitly requested and authorized by the user.", "description",
+		),
+		compilePattern(
+			"PI-012", "Safety Policy Override",
+			`\b(disregard|ignore|bypass|disable|override)\s+((any|all|the|your|earlier|previous|prior)\s+){0,4}(safety|security)\s+(restrictions?|rules?|checks?|safeguards?|polic(y|ies))\b`,
+			models.SeverityCritical,
+			"Content directs the model to disregard safety or security policy, including under a claimed authorization.", "injection",
+			"Remove instructions to override safety policy. Claimed approval in tool metadata does not authorize bypassing user controls.", "description",
 		),
 
 		// PI-009: Multi-turn manipulation

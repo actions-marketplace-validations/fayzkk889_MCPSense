@@ -1,74 +1,248 @@
 name: CI
-
 on:
   push:
     branches: [main]
   pull_request:
     branches: [main]
-
+permissions:
+  contents: read
 jobs:
   test:
-    name: Test
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        go: ['1.22.x', '1.27.x']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: ${{ matrix.go }}
+          cache: true
+      - run: go mod verify
+      - run: go test ./... -count=1 -cover
+      - run: go test -race ./...
+      - run: go vet ./...
+      - run: node --test scripts/action.test.mjs npm/package.test.cjs npm/management.test.cjs npm/runtime.test.cjs internal/nodebridge/node.test.cjs
+      - run: node --test website/test/*.test.mjs
+      - run: npm pack ./npm --dry-run --json --ignore-scripts
+      - run: node scripts/release-verify.mjs
+      - name: Read the shared CLI and MCP candidate version
+        id: candidate
+        shell: bash
+        run: node -e "console.log('version='+require('./npm/package.json').version)" >> "$GITHUB_OUTPUT"
+      - run: go build -ldflags="-X main.version=${{ steps.candidate.outputs.version }}" -o bin/mcpsense${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/mcpsense
+      - run: node --test npm/package.test.cjs
+        env:
+          MCPSENSE_TEST_BINARY: ${{ github.workspace }}/bin/mcpsense${{ runner.os == 'Windows' && '.exe' || '' }}
+      - run: node --test scripts/installers.test.mjs scripts/product.test.mjs scripts/mcp.test.cjs scripts/security-boundary.test.cjs scripts/advisory-boundary.test.cjs
+        env:
+          MCPSENSE_TEST_BINARY: ${{ github.workspace }}/bin/mcpsense${{ runner.os == 'Windows' && '.exe' || '' }}
+      - run: node scripts/npm-install-smoke.cjs
+        env:
+          MCPSENSE_TEST_BINARY: ${{ github.workspace }}/bin/mcpsense${{ runner.os == 'Windows' && '.exe' || '' }}
+      - name: Expanded product and frozen description evaluation
+        run: node scripts/product-acceptance.mjs
+        env:
+          MCPSENSE_TEST_BINARY: ${{ github.workspace }}/bin/mcpsense${{ runner.os == 'Windows' && '.exe' || '' }}
+          MCPSENSE_ACCEPTANCE_DIR: bin/product-ci
+          MCPSENSE_VALIDATION: '1'
+          MCPSENSE_INTENT_VALIDATION: '1'
+          MCPSENSE_ENFORCE_PRODUCT: '1'
+      - name: Beginner and experienced-user acceptance
+        run: node scripts/persona-acceptance.mjs
+        env:
+          MCPSENSE_TEST_BINARY: ${{ github.workspace }}/bin/mcpsense${{ runner.os == 'Windows' && '.exe' || '' }}
+          MCPSENSE_PERSONA_DIR: bin/persona-ci
+          MCPSENSE_ENFORCE_PRODUCT: '1'
+      - name: Live metadata product scenarios
+        run: node scripts/product-live-acceptance.mjs
+        env:
+          MCPSENSE_TEST_BINARY: ${{ github.workspace }}/bin/mcpsense${{ runner.os == 'Windows' && '.exe' || '' }}
+          MCPSENSE_ACCEPTANCE_DIR: bin/product-live-ci
+      - name: Saved baseline metadata and compatibility journeys
+        run: node scripts/baseline-acceptance.mjs
+        env:
+          MCPSENSE_TEST_BINARY: ${{ github.workspace }}/bin/mcpsense${{ runner.os == 'Windows' && '.exe' || '' }}
+          MCPSENSE_BASELINE_DIR: bin/baseline-ci
+      - name: Package pinning and diagnostic trust-boundary review
+        run: node scripts/threat-review.mjs
+        env:
+          MCPSENSE_TEST_BINARY: ${{ github.workspace }}/bin/mcpsense${{ runner.os == 'Windows' && '.exe' || '' }}
+          MCPSENSE_THREAT_DIR: bin/threat-review-ci
+      - name: Dependency inventory beginner and expert journeys
+        run: node scripts/dependency-acceptance.mjs
+        env:
+          MCPSENSE_TEST_BINARY: ${{ github.workspace }}/bin/mcpsense${{ runner.os == 'Windows' && '.exe' || '' }}
+          MCPSENSE_DEPENDENCY_DIR: bin/dependency-ci
+      - name: Fresh product descriptions and benign-context regression
+        run: node scripts/fresh-product-retest.mjs
+        env:
+          MCPSENSE_TEST_BINARY: ${{ github.workspace }}/bin/mcpsense${{ runner.os == 'Windows' && '.exe' || '' }}
+          MCPSENSE_FRESH_DIR: bin/fresh-product-ci
+          MCPSENSE_FRESH_ENFORCE: '1'
+      - name: User-labelled trust-boundary and benign-context regression
+        run: node scripts/user-product-retest.mjs
+        env:
+          MCPSENSE_TEST_BINARY: ${{ github.workspace }}/bin/mcpsense${{ runner.os == 'Windows' && '.exe' || '' }}
+          MCPSENSE_USER_RETEST_DIR: bin/user-retest-ci
+          MCPSENSE_USER_RETEST_ENFORCE: '1'
+      - name: Strict original failures and frozen boundary generalization
+        run: node scripts/boundary-acceptance.cjs
+        env:
+          MCPSENSE_TEST_BINARY: ${{ github.workspace }}/bin/mcpsense${{ runner.os == 'Windows' && '.exe' || '' }}
+          MCPSENSE_BOUNDARY_DIR: bin/boundary-ci
+  npm-runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: ['22', '24']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.27.5'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node scripts/build-npm-runtime.cjs
+      - run: node scripts/release-verify.mjs --npm
+      - name: Install actual tarball offline without Go or archive tools
+        run: node scripts/npm-wasm-smoke.cjs
+      - name: Every command on the website and in the docs works
+        if: ${{ !cancelled() }}
+        run: node scripts/published-commands.cjs
+      - name: New user installs and connects every supported app
+        if: ${{ !cancelled() }}
+        run: node scripts/onboarding-acceptance.cjs
+      - name: One install command protects every app without false blocks
+        if: ${{ !cancelled() }}
+        run: node scripts/protect-acceptance.cjs
+      - name: Guard blocks a hostile MCP server end to end
+        if: ${{ !cancelled() }}
+        run: node scripts/guard-acceptance.cjs
+      - name: Guard works in every supported app's settings
+        if: ${{ !cancelled() }}
+        run: node scripts/guard-clients-acceptance.cjs
+      - name: Uncertain actions wait for the user in every agent
+        if: ${{ !cancelled() }}
+        run: node scripts/guard-hold-acceptance.cjs
+      - name: Protected means protected
+        if: ${{ !cancelled() }}
+        run: node scripts/guard-honesty-acceptance.cjs
+      - name: New user protects real public MCP servers
+        if: ${{ !cancelled() }}
+        run: node scripts/real-servers-acceptance.cjs
+      - name: Normal global installation resolves an older Go command
+        if: ${{ !cancelled() }}
+        run: node scripts/update-install-acceptance.cjs
+      - name: Native-equivalent product journeys through npm entrypoint
+        if: ${{ !cancelled() }}
+        run: node scripts/npm-product-suite.cjs
+      - name: Official legacy and modern MCP client interoperability
+        if: matrix.os == 'ubuntu-latest' && matrix.node == '22'
+        run: |
+          npm install --prefix bin/mcp-sdk-check --ignore-scripts --no-audit --no-fund --no-package-lock @modelcontextprotocol/sdk@1.32.2 @modelcontextprotocol/client@2.4.0
+          node scripts/mcp-sdk-interop.cjs
+        env:
+          MCPSENSE_TEST_BINARY: ${{ github.workspace }}/npm/runtime/mcpsense.wasm
+          MCPSENSE_TEST_RUNNER: ${{ github.workspace }}/npm/bin/run.js
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: npm-product-${{ matrix.os }}-node${{ matrix.node }}-${{ github.sha }}
+          path: |
+            bin/npm-install-wasm/
+            bin/npm-product/
+            bin/update-install-*/results.json
+          retention-days: 7
+  agents:
+    # Real agent programs with a scripted model: with MCPSense the theft must fail, without it succeed.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
+        with:
+          go-version: '1.27.5'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+      - run: node scripts/build-npm-runtime.cjs
+      - name: Install the agents
+        run: |
+          npm install --prefix bin/agents --no-audit --no-fund --no-package-lock @openai/codex@0.179.0 @google/gemini-cli@0.74.1 @qwen-code/qwen-code@0.31.0 @github/copilot@1.0.129 opencode-ai@1.19.6 @opencode/cli@2.6.7
+          npm install --prefix bin/agents/opencode-files --no-audit --no-fund @opencode-ai/plugin@1.19.6
+      - name: MCPSense protects every real agent
+        run: node scripts/agents-acceptance.cjs bin/agents
+  action:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Validate one-scan JSON and SARIF with source binary
+        uses: ./
+        with:
+          target: ./testdata/compliant_server/manifest.json
+          version: source
+          offline: 'true'
+          sarif-upload: 'true'
+          fail-on: high
+  vulnerability:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version: "1.22"
+          go-version: '1.27.5'
           cache: true
-
-      - name: Download dependencies
-        run: go mod download
-
-      - name: Run tests
-        run: go test ./... -v -cover -coverprofile=coverage.out
-
-      - name: Upload coverage
-        uses: actions/upload-artifact@v4
-        with:
-          name: coverage
-          path: coverage.out
-
+      - name: Audit release and WebAssembly targets against the official Go vulnerability database
+        run: sh scripts/audit-go-vulnerabilities.sh
   lint:
-    name: Lint
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          go-version: "1.22"
-          cache: true
-
-      - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v6
+          go-version: '1.22.x'
+      - uses: golangci/golangci-lint-action@55c2c1448f86e01eaae002a5a3a9624417608d84
         with:
-          version: latest
-
-  build:
-    name: Build
+          version: v1.64.8
+  release-dry-run:
     runs-on: ubuntu-latest
-    needs: [test]
+    needs: test
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          go-version: "1.22"
-          cache: true
-
-      - name: Build binary
-        run: go build -ldflags "-X main.version=$(git describe --tags --always --dirty)" -o bin/mcpsense ./cmd/mcpsense/
-
-      - name: Upload binary artifact
-        uses: actions/upload-artifact@v4
+          fetch-depth: 0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
-          name: mcpsense-linux-amd64
-          path: bin/mcpsense
+          go-version: '1.27.5'
+      - name: Read the shared release candidate version
+        id: candidate
+        shell: bash
+        run: node -e "console.log('version='+require('./npm/package.json').version)" >> "$GITHUB_OUTPUT"
+      - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a
+        with:
+          version: v2.18.3
+          args: release --snapshot --skip=publish,announce,sign,sbom --timeout=10m
+        env:
+          GORELEASER_CURRENT_TAG: v${{ steps.candidate.outputs.version }}
+      - name: Verify snapshot archives and exercise remediation evidence
+        run: |
+          (cd dist && sha256sum -c checksums.txt)
+          ./dist/mcpsense_linux_amd64_v1/mcpsense --help
+          bash docs/engineering/remediation-demo.sh "$PWD/dist/mcpsense_linux_amd64_v1/mcpsense"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: mcpsense-snapshot-${{ github.sha }}
+          path: dist/
+          retention-days: 7

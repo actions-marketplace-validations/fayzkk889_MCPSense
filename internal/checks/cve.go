@@ -1,10 +1,13 @@
 package checks
 
 import (
+	"context"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/fayzkk889/MCPSense/internal/cve"
+	"github.com/fayzkk889/MCPSense/internal/inventory"
 	"github.com/fayzkk889/MCPSense/internal/models"
 )
 
@@ -19,51 +22,125 @@ func (c *DependencyCVECheck) Name() string              { return "Known CVE in M
 func (c *DependencyCVECheck) Category() models.Category { return models.CategorySecurity }
 
 func (c *DependencyCVECheck) Run(ctx *ScanContext) []models.Finding {
-	if c.Disabled || ctx.ClientConfig == nil {
+	if c.Disabled || (ctx.ClientConfig == nil && ctx.Dependencies == nil) {
+		ctx.AdvisoryState = "skipped"
 		return nil
 	}
 
-	pkgs := extractPackages(ctx.ClientConfig)
-	if len(pkgs) == 0 {
+	pkgs := []cve.Package{}
+	if ctx.ClientConfig != nil {
+		pkgs = extractPackages(ctx.ClientConfig)
+	}
+	ctx.AdvisoryScope = "recognized_launch_packages_osv_plus_vendor_snapshot_" + vendorAdvisoryDate
+	optional := []cve.Package{} // from lockfiles nobody chose, so a failure is said and not fatal
+	if ctx.Dependencies != nil && ctx.Discovered {
+		found, unknown := inventory.Known(ctx.Dependencies)
+		optional = found
+		ctx.AdvisoryScope = "npm_lockfiles_in_folder_and_recognized_launch_packages_osv_plus_vendor_snapshot_" + vendorAdvisoryDate
+		if unknown > 0 {
+			ctx.Notes = append(ctx.Notes, fmt.Sprintf("%d packages in the lockfile come from somewhere other than the public npm registry, so they were not checked for known vulnerabilities.", unknown))
+		}
+	} else if ctx.Dependencies != nil {
+		declared, err := inventory.Packages(ctx.Dependencies)
+		if err != nil {
+			ctx.AdvisoryState = "failed"
+			ctx.Errors = append(ctx.Errors, err)
+			return nil
+		}
+		pkgs = append(pkgs, declared...)
+		ctx.AdvisoryScope = "explicit_npm_lock_and_recognized_launch_packages_osv_plus_vendor_snapshot_" + vendorAdvisoryDate
+	}
+	if len(pkgs)+len(optional) == 0 {
+		ctx.AdvisoryState = "not_applicable"
 		return nil
 	}
 
 	client := cve.NewClient()
 	cve.PruneCache()
-	results, ok := client.CheckAll(pkgs)
+	parent := ctx.Context
+	if parent == nil {
+		parent = context.Background()
+	}
+	results, ok := []cve.Result{}, true
+	if len(pkgs) > 0 {
+		results, ok = client.CheckAllContext(parent, pkgs)
+	}
+	if ok && len(optional) > 0 {
+		more, done := client.CheckAllContext(parent, optional)
+		if parent.Err() != nil {
+			ok = false
+		} else if done {
+			results, pkgs = append(results, more...), append(pkgs, optional...)
+		} else {
+			ctx.AdvisoryState = "partial"
+			ctx.Notes = append(ctx.Notes, "The packages in your lockfile were NOT checked: the vulnerability database could not be reached, or there are too many packages. Try again, or scan the lockfile directly.")
+		}
+	}
 	if !ok {
-		// Offline or OSV unreachable. Skip silently; the scanner prints one note.
+		ctx.AdvisoryState = "failed"
+		ctx.Errors = append(ctx.Errors, fmt.Errorf("advisory coverage incomplete: lookup failed, data stale, cancellation or scan limits exceeded; retry, reduce scope or explicitly use --no-cve"))
+		return nil
+	}
+	if ctx.AdvisoryState != "partial" {
+		ctx.AdvisoryState = "completed"
+	}
+	results = mergeAdvisoryResults(results, reviewedVendorResults(pkgs))
+	count := 0
+	for _, res := range results {
+		count += len(res.Vulns)
+	}
+	if count > cve.MaxMatches {
+		ctx.AdvisoryState = "failed"
+		ctx.Errors = append(ctx.Errors, fmt.Errorf("advisory matches exceed %d finding limit; reduce scan scope", cve.MaxMatches))
 		return nil
 	}
 
 	var findings []models.Finding
 	for _, res := range results {
+		location := models.Location{File: res.Package.Server}
+		if res.Package.File != "" {
+			location = models.Location{File: res.Package.File, ToolName: res.Package.Server}
+		}
 		for _, v := range res.Vulns {
-			sev := severityFromCVSS(v.CVSS)
-			pinNote := ""
-			if res.Package.Version == "" {
-				pinNote = " This package is also unpinned, so you may already be installing a vulnerable version."
-			}
-			remediation := "Review this CVE and upgrade the package."
-			if v.FixedVersion != "" {
-				remediation = fmt.Sprintf("Upgrade %s to %s or later (pin the version in your config).", res.Package.Name, v.FixedVersion)
-			}
-			summary := v.Summary
-			if summary == "" {
-				summary = "See the advisory for details."
-			}
-			findings = append(findings, models.Finding{
-				ID:          "CVE-001",
-				Title:       fmt.Sprintf("%s in %q (%s)", v.ID, res.Package.Name, res.Package.Server),
-				Description: fmt.Sprintf("MCP server %q depends on %s%s, which has a known vulnerability %s: %s%s", res.Package.Server, res.Package.Name, versionSuffix(res.Package.Version), v.ID, summary, pinNote),
-				Severity:    sev,
-				Category:    models.CategorySecurity,
-				Location:    models.Location{File: res.Package.Server},
-				Remediation: remediation,
-			})
+			findings = append(findings, advisoryFinding(res.Package, v, location))
 		}
 	}
 	return findings
+}
+
+func advisoryFinding(pkg cve.Package, v cve.Vuln, location models.Location) models.Finding {
+	evidence := &models.AdvisoryEvidence{ID: v.ID, Applicability: "reported_affected", FeedURL: "https://osv.dev/vulnerability/" + url.PathEscape(v.ID)}
+	pinNote := ""
+	if pkg.Version == "" || v.Applicability == "version_unresolved" {
+		evidence.Applicability = "version_unresolved"
+		pinNote = " The installed version is unresolved; this is a package-level advisory candidate and may not apply. Resolve the installed version before deciding whether it is affected."
+	}
+	summary := v.Summary
+	if summary == "" {
+		summary = "See the advisory for details."
+	}
+	source := "OSV"
+	if v.Source != "" {
+		source = v.Source + " (reviewed " + v.ReviewedAt + ")"
+		evidence.FeedURL = v.Source
+	}
+	f := models.Finding{ID: "CVE-001", Title: fmt.Sprintf("%s in %q (%s)", v.ID, pkg.Name, pkg.Server),
+		Description: fmt.Sprintf("Component %q declares %s%s. Advisory %s from %s: %s%s", pkg.Server, pkg.Name, versionSuffix(pkg.Version), v.ID, source, summary, pinNote),
+		Severity:    severityFromCVSS(v.CVSS), Category: models.CategorySecurity, Location: location, Advisory: evidence,
+		Remediation: "Review this advisory's package-specific affected and patched branches, deployment prerequisites and required configuration. Resolve and pin an appropriate fixed version, apply the required settings, then retest. Upgrading alone may not remediate the issue."}
+	if evidence.Applicability == "version_unresolved" {
+		f.Confidence = "unresolved_applicability"
+	}
+	if reviewedApplicabilityConflict(pkg, v.ID) {
+		evidence.Applicability = "conflicting_sources"
+		evidence.ReviewedURL, evidence.ReviewedAt = tensorlakeAdvisory, "2026-10-30"
+		evidence.ReviewNote = "The publisher identifies 0.5.144 as compromised and states 0.5.143 is unaffected by that compromise. OSV reports this exact 0.5.143 declaration as affected. Applicability is unresolved; this is not confirmation of infection or proof of safety."
+		f.Confidence = "unresolved_applicability"
+		f.Title = fmt.Sprintf("Advisory applicability conflict: %s for %q (%s)", v.ID, pkg.Name, pkg.Server)
+		f.Description = fmt.Sprintf("Component %q declares %s%s. %s Publisher review: %s (reviewed %s). Feed evidence: %s. Feed summary: %s", pkg.Server, pkg.Name, versionSuffix(pkg.Version), evidence.ReviewNote, evidence.ReviewedURL, evidence.ReviewedAt, evidence.FeedURL, summary)
+		f.Remediation = "Review both cited sources and verify the installed artifact before making a trust decision. The warning and its severity are retained; no advisory or version was silently excluded. Do not infer that other versions or other advisories are cleared."
+	}
+	return f
 }
 
 func versionSuffix(version string) string {
@@ -87,36 +164,6 @@ func severityFromCVSS(score float64) models.Severity {
 		// No numeric score available, but a CVE exists. Default to High to be safe.
 		return models.SeverityHigh
 	}
-}
-
-// extractPackages pulls package names, versions, and ecosystems from the client config.
-// Mirrors the npx parsing in ConfigUnverifiedSourceCheck (SEC-016).
-func extractPackages(config *models.MCPClientConfig) []cve.Package {
-	var pkgs []cve.Package
-	for serverName, entry := range config.MCPServers {
-		eco := cve.EcosystemForCommand(entry.Command)
-		if eco == "" {
-			continue
-		}
-		// Find the package argument: the first non-flag argument.
-		for _, arg := range entry.Args {
-			if strings.HasPrefix(arg, "-") {
-				continue // skip flags like -y, --yes
-			}
-			name, version := splitPackageVersion(arg)
-			if name == "" {
-				continue
-			}
-			pkgs = append(pkgs, cve.Package{
-				Name:      name,
-				Version:   version,
-				Ecosystem: eco,
-				Server:    serverName,
-			})
-			break // first package arg only
-		}
-	}
-	return pkgs
 }
 
 // splitPackageVersion splits "pkg@1.2.3" or "@scope/pkg@1.2.3" into name and version.
